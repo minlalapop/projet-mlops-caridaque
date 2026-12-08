@@ -1,0 +1,33 @@
+name: Contrôles MLOps
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Installation
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+      - name: Structure et intégrité du dataset public
+        run: |
+          for file in app.py README.md LICENSE src/models/train.py monitoring/drift_report.py tests/test_shap_consistency.py; do
+            test -f "$file"
+          done
+          echo 'a74b7efa387bc9d108d7d0115d831fe9b414b29ae7124f331b622b4efa0427c8  data/raw/processed.cleveland.data' | sha256sum -c -
+      - name: Tests modèle, API, monitoring et cohérence, classement et appariement SHAP
+        run: python -m pytest -ra tests
