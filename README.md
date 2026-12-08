@@ -1,12 +1,22 @@
-# Pipeline MLOps explicable pour la prédiction du risque cardiaque
+# Prédiction explicable du risque cardiaque
 
-Projet académique sur les données publiques UCI Heart Disease, variante Cleveland. À partir de 13 variables, XGBoost estime la probabilité d'appartenance à la classe correspondant à une maladie détectée dans ce dataset. Cette sortie porte sur le diagnostic enregistré dans Cleveland. Le dataset ne permet pas d’estimer le risque futur ou de valider le modèle en clinique.
+Nous sommes partis d’une question simple. Si les facteurs qui pèsent dans les décisions d’un modèle changent, peut-on le voir avant de disposer de nouveaux diagnostics pour évaluer ses performances ?
 
-La question étudiée est la suivante. **La distribution des contributions SHAP peut-elle signaler un changement dans le comportement observé du modèle avant qu’une dégradation de performance soit visible ?** Avec une version fixe, la dérive SHAP décrit un changement dans la façon dont le modèle contribue aux décisions sur les observations qu’il reçoit. Cette surveillance peut fonctionner avant la disponibilité des labels. L’avance temporelle et la prédiction d’une baisse de performance restent des hypothèses à évaluer sur des cohortes longitudinales labellisées.
+Pour l’explorer, nous avons entraîné XGBoost sur les données publiques de Cleveland. L’API renvoie une prédiction et les trois variables qui ont le plus pesé dans cette décision. MLflow conserve le modèle et son explainer SHAP pour pouvoir reproduire les explications et les comparer d’une cohorte à l’autre.
 
-## Démarrage en trois commandes
+## Où trouver les livrables
 
-Depuis la racine du projet, utiliser Python 3.12, idéalement dans un environnement virtuel actif.
+| Livrable | Ce qu’on y trouve |
+|---|---|
+| [`train.py`](src/models/train.py) | Entraînement XGBoost, calcul des contributions SHAP et enregistrement du modèle, de l’explainer et des métriques dans MLflow. |
+| [`app.py`](app.py) | Service FastAPI. `POST /predict` retourne la prédiction, la probabilité et les trois facteurs SHAP signés. |
+| [`monitoring/`](monitoring/) | [Script de calcul PSI et KS](monitoring/drift_report.py) et [exemple réel de rapport Evidently](docs/exemples/derive-entrees.html) à télécharger et à ouvrir dans un navigateur. |
+| [`tests/`](tests/) | Suite Pytest, dont les [tests de cohérence SHAP](tests/test_shap_consistency.py) après rechargement du modèle et de l’explainer. |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Workflow GitHub Actions qui lance les vérifications à chaque push et pull request. |
+
+## Démarrer en trois commandes
+
+Depuis la racine du dépôt, avec **Python 3.12** et un environnement virtuel actif :
 
 ```bash
 python -m pip install -r requirements.txt
@@ -14,101 +24,11 @@ python -m src.models.train
 python -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-La documentation interactive est disponible sur [Swagger UI](http://127.0.0.1:8000/docs). La copie publique Cleveland est fournie dans le dépôt. SQLite, les artefacts locaux MLflow et les rapports sont créés à l’exécution. L’installation vérifiée utilise Python 3.12.14. Les versions de NumPy, Pandas, SciPy, scikit-learn, XGBoost CPU, SHAP, MLflow, FastAPI, Pydantic, Evidently, Matplotlib et Pytest figurent dans [requirements.txt](requirements.txt). SQLAlchemy et Alembic sont épinglés pour assurer la compatibilité du backend de MLflow 2.19.
+Le jeu Cleveland est fourni avec le projet. L’entraînement crée la base locale MLflow dans `runtime/` et les graphiques d’évaluation dans `reports/`. [Versions des dépendances](requirements.txt)
 
-## Architecture
+## Faire une prédiction
 
-```text
-UCI Cleveland → audit → séparation stratifiée → imputation apprise sur le train
-                                             → XGBClassifier → évaluation du test
-                                             → TreeExplainer → référence + importance globale
-                                                             ↓
-                                               MLflow Tracking + Model Registry
-                                              ↙                  ↓              ↘
-                                    API FastAPI            Tests SHAP          Monitoring
-                                                        GitHub Actions      PSI / KS / Evidently
-```
-
-- `src/data/` valide la copie UCI, sépare les jeux et applique l’imputation.
-- `src/models/` entraîne et évalue XGBoost, journalise le run et charge le bundle MLflow. `src/utils/config.py` centralise les paramètres.
-- `src/explainability/` calcule, vérifie et résume les contributions locales et globales.
-- `app.py` sert les prédictions explicables. `monitoring/drift_report.py` génère les rapports de dérive.
-- `tests/` et `.github/workflows/ci.yml` contrôlent les entrées, les sorties et la fidélité du bundle.
-- `runtime/` reçoit SQLite et les artefacts MLflow. `reports/` reçoit les exports générés. Les dossiers `data/processed/` et `artifacts/` sont réservés aux exports locaux éventuels. Les matrices de référence et l’explainer sont conservés dans MLflow.
-
-## Dataset et prétraitement
-
-La [copie locale](data/raw/README.md) contient 303 lignes et 14 colonnes. Son SHA-256 est contrôlé à chaque lecture. Les 164 lignes avec `num=0` deviennent la classe 0 et les 139 lignes avec `num` compris entre 1 et 4 deviennent la classe 1. Aucun doublon complet ou de caractéristiques n’a été relevé. Les valeurs `?` correspondent à quatre valeurs manquantes pour `ca` et deux pour `thal`. Toutes les lignes sont conservées. Les dimensions, codes, domaines numériques, types et distributions sont audités.
-
-| Champ | Description et domaine API |
-|---|---|
-| `age` | Âge en années, entier 18–120 |
-| `sex` | Sexe codé dans UCI, 0 ou 1 |
-| `cp` | Type de douleur thoracique, 1–4 |
-| `trestbps` | Pression artérielle au repos en mmHg, entier 50–300 |
-| `chol` | Cholestérol sérique en mg/dL, entier 50–800 |
-| `fbs` | Glycémie à jeun supérieure à 120 mg/dL, 0 ou 1 |
-| `restecg` | ECG au repos, 0–2 |
-| `thalach` | Fréquence cardiaque maximale, entier 30–260 |
-| `exang` | Angine induite par l’effort, 0 ou 1 |
-| `oldpeak` | Dépression ST induite par l’effort, nombre 0–10 |
-| `slope` | Pente du segment ST, 1–3 |
-| `ca` | Nombre de vaisseaux principaux, 0–3 ou `null` |
-| `thal` | Code du test, 3, 6, 7 ou `null` |
-
-La division 80/20 utilise une stratification et la graine 42. L’imputation utilise le mode des variables catégorielles et la médiane des variables continues, calculés exclusivement sur les 242 lignes du train. Tous les champs sont requis par l’API, avec `null` accepté uniquement pour `ca` et `thal`. Les domaines de validation sont des conventions d’entrée du projet. XGBoost traite les catégories numériques via des coupures sur leurs codes. L’ordre et les regroupements induits peuvent dépendre de ce codage, y compris pour les catégories nominales.
-
-## Évaluation du modèle
-
-Configuration prédéfinie. 120 arbres de profondeur maximale 2, taux d’apprentissage 0,05, sous-échantillonnage de lignes et de colonnes à 0,85, régularisation L2 de 2 et objectif `binary:logistic`. Le seuil par défaut est 0,5, modifiable avec `--threshold`. Toute modification du seuil est journalisée. Le test est isolé de l’entraînement, de l’imputation et du choix du seuil.
-
-Résultats mesurés sur 61 observations de test, seuil 0,5. Run de démonstration `0f8655ba9693451e83d4d29219a839b1`, version Registry 1 dans cet environnement.
-
-| Métrique | Score | Lecture |
-|---|---:|---|
-| Accuracy | 0,9016 | Proportion de décisions correctes |
-| Precision | 0,8667 | Part des positifs prédits qui sont positifs |
-| Recall / sensibilité | 0,9286 | Part des positifs détectés, 26 sur 28 |
-| Spécificité | 0,8788 | Part des négatifs reconnus, 29 sur 33 |
-| F1 | 0,8966 | Moyenne harmonique de précision et rappel |
-| ROC-AUC | 0,9600 | Discrimination entre les classes à travers les seuils |
-| PR-AUC / Average Precision | 0,9560 | Moyenne pondérée de la précision au fil du rappel |
-
-Matrice de confusion, avec lignes réelles et colonnes prédites dans l’ordre 0, 1. `[[29, 4], [2, 26]]`. Les deux faux négatifs expliquent l’importance du rappel dans un scénario de dépistage. Une seule partition sur un petit dataset donne une estimation incertaine et spécifique à ce protocole. Les courbes ROC, précision-rappel et la matrice de confusion sont dans `reports/evaluation/<run_id>/` et dans les artefacts du run.
-
-## Explications locales et globales
-
-Le `TreeExplainer` de SHAP 0.46.0 utilise `tree_path_dependent` et `model_output="raw"`. La sortie binaire est la marge de la classe 1 en log-odds. La somme des 13 contributions et de la valeur de base reconstitue la marge. Sa sigmoïde reconstitue la probabilité de la classe 1. Une contribution positive augmente la marge et déplace la probabilité vers la classe 1. Une contribution négative a l’effet inverse. Une valeur SHAP de 0,24 est exprimée en log-odds.
-
-L’API classe les facteurs de chaque observation par valeur absolue, conserve les signes et utilise l’ordre des colonnes Cleveland pour les égalités exactes. Le classement global agrège la moyenne de `abs(SHAP)` sur le train. Le CSV global contient aussi moyenne signée, dispersion et quantiles. Pour les ex æquo globaux, les contributions dont l’importance est à moins de `1e-6` du maximum du groupe sont ordonnées selon les colonnes Cleveland. Le run de référence donne `thal`, `ca`, puis `cp` au classement global.
-
-## MLflow et traçabilité
-
-```bash
-mlflow ui --backend-store-uri "sqlite:///${PWD}/runtime/mlflow.db" --host 127.0.0.1 --port 5000
-```
-
-Dans l’expérience `cardiac-cleveland`, chaque run associe les hyperparamètres, le seuil, l’imputation, les métriques et la provenance du dataset à ces artefacts.
-
-| Chemin dans le run | Contenu |
-|---|---|
-| `model/` | Flavor officiel MLflow XGBoost, modèle UBJSON et signature |
-| `explainer/tree_explainer.pkl` | Objet `TreeExplainer` sérialisé avec `cloudpickle` |
-| `shap/reference.npz` | Entrées du train après imputation, contributions originales, base, classement et partitions |
-| `shap/global_importance.*` | Résumés tabulaire et graphique de TreeSHAP |
-| `mlflow_shap_kernel/` | Exécution complémentaire de `mlflow.shap.log_explanation` sur huit lignes publiques du train, en marge brute |
-| `data/dataset.json` | Empreinte, provenance, types, valeurs manquantes et indices des jeux |
-| `manifest.json` | Versions, date UTC, configuration et empreintes du modèle, de l’explainer et de la référence |
-
-L’API officielle `mlflow.shap.log_explainer` a été vérifiée contre MLflow 2.19.0. Avec XGBoost 2.1.4 et SHAP 0.46.0, son chemin de sérialisation native échoue car `TreeEnsemble` ne fournit pas `save()`. Le fallback enregistre l’objet complet via `cloudpickle`. Le chargement le récupère via MLflow, vérifie les empreintes, contrôle son type et compare les valeurs à un lot de référence avant de l’utiliser. `mlflow.shap.log_explanation` utilise KernelSHAP. Les analyses, l’API et le monitoring du projet utilisent exclusivement le TreeExplainer versionné. Charger uniquement des artefacts MLflow de confiance, car le format pickle peut exécuter du code au chargement.
-
-Le Registry SQLite est activé par défaut. La version `cardiac-cleveland-xgboost` pointe vers son run et porte le tag `explainer_uri`. Pour un backend sans Registry, entraîner avec `--no-register` et sélectionner les versions via l’identifiant du run. `MLFLOW_TRACKING_URI` et éventuellement `MLFLOW_REGISTRY_URI` configurent un autre backend. Par défaut, l’API charge le run terminé le plus récent marqué `bundle_ready`. Fixer `CARDIAC_RUN_ID` ou `CARDIAC_MODEL_VERSION` pour épingler un bundle.
-
-## API
-
-`GET /health` retourne l’état `ready`, le run et ses versions. `POST /predict` valide les 13 champs, applique l’imputation du run, puis calcule la probabilité de la classe 1 et les contributions TreeSHAP pour la requête. Une requête invalide reçoit 422. Le code 503 indique un bundle indisponible et 500 une erreur d’inférence.
-
-Exemple de requête avec des valeurs fictives.
+Dans [Swagger UI](http://127.0.0.1:8000/docs), choisis `POST /predict`. Tu peux aussi envoyer ce profil fictif avec `curl` :
 
 ```bash
 curl -sS http://127.0.0.1:8000/predict \
@@ -116,51 +36,84 @@ curl -sS http://127.0.0.1:8000/predict \
   -d '{"age":55,"sex":0,"cp":2,"trestbps":125,"chol":205,"fbs":0,"restecg":0,"thalach":150,"exang":0,"oldpeak":0.8,"slope":1,"ca":null,"thal":3}'
 ```
 
-La réponse JSON contient `prediction` (0 ou 1), `risk_probability`, `threshold`, `model_version`, `explainer_version`, `run_id`, `shap_output_space` et `top_factors` (trois objets avec `feature`, `shap_value` et `impact`). Le champ `disclaimer` indique l’usage pédagogique. L’API n’enregistre ni les corps de requête ni les données patient dans MLflow.
+Pour ce profil, la probabilité de la classe positive est de **0,03386**. Au seuil de 0,5, la classe prédite est `0`. Les contributions de `thal`, `cp` et `sex` sont les plus fortes en valeur absolue. Leur signe négatif indique qu’elles abaissent la marge du modèle.
 
-## Monitoring
+![Réponse réelle de Swagger avec la probabilité et les trois facteurs SHAP signés](docs/captures/swagger.png)
+
+`GET /health` indique si le service est prêt et affiche le run chargé. Les 13 champs sont requis. `ca` et `thal` acceptent `null` et sont alors imputés.
+
+## Ce que donne le modèle sur le test
+
+Nous avons utilisé les 303 observations de Cleveland. `num` est ramené à deux classes, `0` en l’absence de maladie détectée et `1` sinon. La séparation est stratifiée avec la graine 42. Le train compte 242 observations et le test 61. Les valeurs d’imputation sont calculées sur le train. [Source et licence du jeu Cleveland](data/raw/README.md)
+
+| Métrique sur les 61 observations de test | Résultat |
+|---|---:|
+| Exactitude | 90,16 % |
+| Précision | 86,67 % |
+| Rappel | 92,86 % |
+| Spécificité | 87,88 % |
+| F1 | 89,66 % |
+| ROC-AUC | 0,9600 |
+| Average Precision | 0,9560 |
+
+Au seuil de 0,5, le modèle détecte **26 des 28 cas positifs**. Il produit 2 faux négatifs et 4 faux positifs sur cette partition.
+
+![Les sept métriques calculées sur le test et enregistrées dans MLflow](docs/captures/mlflow_metriques.png)
+
+TreeSHAP exprime les contributions en **log-odds**. Leur somme, ajoutée à la valeur de base, reconstitue la marge du modèle. En appliquant la sigmoïde à cette marge, on retrouve la probabilité. Dans le train, `thal`, `ca` et `cp` ont les importances moyennes absolues les plus élevées. [Graphique d’importance globale](docs/captures/global_importance.png)
+
+## Retrouver le modèle et son explainer dans MLflow
+
+Après l’entraînement, lance l’interface depuis la racine du projet :
+
+```bash
+mlflow ui --backend-store-uri sqlite:///runtime/mlflow.db --host 127.0.0.1 --port 5000
+```
+
+Dans [MLflow](http://127.0.0.1:5000), ouvre l’expérience `cardiac-cleveland` et sélectionne un run. L’onglet **Artifacts** contient `model/`, `explainer/tree_explainer.pkl`, `shap/reference.npz` et `manifest.json`. Le manifeste associe la configuration, la provenance des données et les empreintes des fichiers au run. Dans le registre, le tag `explainer_uri` relie la version du modèle à l’explainer correspondant.
+
+![Version 1 du modèle dans le registre MLflow avec le tag explainer_uri](docs/captures/mlflow_registre.png)
+
+Le TreeExplainer est sérialisé avec `cloudpickle`, car le chemin natif pour `TreeEnsemble` échoue avec les versions utilisées. Au démarrage, le service vérifie les empreintes et recalcule les contributions sur un lot de référence. Les fichiers pickle doivent provenir d’une source de confiance. Pour fixer un run ou une version du modèle, configure `CARDIAC_RUN_ID` ou `CARDIAC_MODEL_VERSION`. [Code de chargement](src/models/bundle.py)
+
+## Observer une dérive
 
 ```bash
 python -m monitoring.drift_report --scenario stable
 python -m monitoring.drift_report --scenario synthetic
-python -m monitoring.drift_report --scenario external --current-csv cohort.csv --model-version 1
 ```
 
-Le scénario de contrôle `stable` compare 181 références à 61 observations tirées d’une partition distincte du train. Les deux cohortes appartiennent au train et servent à une démonstration hors production. Le scénario `synthetic` copie la cohorte courante, force `cp=4`, `thal=7` et `exang=1` sur environ 85 % des lignes selon un tirage déterministe, puis augmente `oldpeak` de 2 avec plafonnement. La référence reste inchangée et le test d’évaluation est exclu des deux scénarios. Le scénario externe attend un CSV avec les 13 en-têtes Cleveland et une colonne facultative `target` déjà binarisée. Utiliser des données publiques ou synthétiques.
+Le scénario témoin compare 181 observations de référence à 61 observations courantes. Le second repart du même groupe courant et modifie `cp`, `thal`, `exang` et `oldpeak` selon un protocole reproductible. Les deux scénarios utilisent le même modèle et le même explainer.
 
-- **Data drift** compare les distributions d’entrée après imputation avec Evidently. Le JSON de synthèse fournit séparément les taux de valeurs manquantes avant imputation.
-- **Prediction drift** compare les probabilités par PSI et KS, et fournit la fraction de décisions positives au seuil du run.
-- **Explanation drift** compare les distributions signées des SHAP par variable. Les mêmes objets modèle et explainer expliquent les deux cohortes. Le lot historique est aussi comparé aux valeurs archivées dans MLflow.
-
-Le PSI utilise jusqu’à dix intervalles quantiles de référence par défaut (configurable via `--bins`), fusionne les bornes dupliquées et couvre les valeurs extrêmes. Pour une distribution constante, des intervalles séparent les valeurs inférieures, égales et supérieures à la constante. Les fréquences sont ramenées à un minimum de `1e-6` puis renormalisées. Seuils conventionnels par défaut de 0,10 et 0,25 pour modéré et important. KS utilise `ks_2samp` et le seuil 0,05 après correction de Holm sur les 13 tests SHAP. Le KS de la probabilité constitue une famille de taille un. Les seuils sont configurables par CLI. L’estimation est sensible aux effectifs et aux classes peu peuplées. Les ex æquo dans les contributions peuvent limiter la calibration des p-values KS. La correction réduit les faux positifs dus aux comparaisons multiples au sein d’une fenêtre.
-
-Chaque dossier de sortie rassemble `report.json`, `shap_drift.csv`, `shap_distributions.png` et les rapports d’entrée HTML/JSON d’Evidently. Le rapport horodate les versions et échantillons, classe les signaux par PSI, fournit les p-values brutes et ajustées, et propose une investigation. Les métriques sur la cohorte courante sont calculées seulement quand des labels sont fournis.
-
-### Résultats de démonstration observés
-
-| Contrôle | Échantillon stable | Perturbation synthétique |
+| Signal | Témoin | Perturbation synthétique |
 |---|---:|---:|
-| PSI maximal parmi les SHAP | 0,323 (`chol`) | 9,053 (`oldpeak`) |
-| Variables SHAP significatives au KS/Holm | 0 | 5 (`oldpeak`, `cp`, `exang`, `thal`, `age`) |
-| PSI des probabilités | 0,143 | 4,468 |
+| PSI maximal des contributions SHAP | 0,323 (`chol`) | 9,053 (`oldpeak`) |
+| Contributions significatives au KS corrigé par Holm | 0 | 5 |
 | Variables d’entrée signalées par Evidently | 2 sur 13 | 5 sur 13 |
 
-Dans le contrôle stable, quatre variables franchissent le seuil haut du PSI. Les différences d’échantillonnage et les faibles effectifs par intervalle suffisent ici à produire des alertes PSI. Le scénario synthétique modifie la distribution des contributions de variables perturbées et de variables liées par les interactions du modèle, comme `age`. En production, des changements de contributions peuvent également se compenser dans la somme, laissant la distribution des scores proche de la référence. L’expérience synthétique présentée fait aussi dériver les scores et ne mesure pas de délai d’avance. Une alerte demande une vérification de la collecte, du codage, du profil des cohortes et de plusieurs fenêtres, puis une validation avec des labels avant toute mise à jour.
+![Rapport Evidently du scénario synthétique avec cinq variables d’entrée signalées](docs/captures/evidently.png)
 
-## Tests et CI
+Evidently compare les **entrées**. Le PSI et le test de Kolmogorov–Smirnov comparent aussi les **probabilités** et les **contributions SHAP**. Même dans le groupe témoin, quatre variables dépassent le seuil haut du PSI, tandis qu’aucune ne ressort au KS corrigé. Avec de petits effectifs, il faut donc examiner les distributions et les deux indicateurs ensemble. Dans la simulation, les probabilités dérivent également. Mesurer si les explications alertent plus tôt demanderait des données longitudinales labellisées.
+
+Les fichiers JSON, CSV, PNG et HTML sont générés dans `reports/monitoring/`. Pour comparer une cohorte publique ou synthétique issue d’un CSV comportant les 13 champs Cleveland :
 
 ```bash
-python -m pip check
+python -m monitoring.drift_report --scenario external --current-csv cohort.csv
+```
+
+Si le CSV contient une colonne `target` binaire, le rapport calcule aussi les performances sur cette cohorte.
+
+## Rejouer les tests
+
+```bash
 python -m pytest -ra
 python -m pytest -q tests/test_shap_consistency.py
 ```
 
-Pytest entraîne une fois par session sur la copie officielle, avec une base SQLite et des artefacts temporaires. Les contrôles couvrent les métriques, la validation API, les réponses 422/503/500, l’imputation, l’additivité, les contributions archivées (`atol=1e-6`, `rtol=1e-5`), les importances, le classement de référence et le rejet d’artefacts absents ou altérés. Les tests de monitoring exécutent réellement les scénarios stable, synthétique et externe et vérifient les rapports Evidently. GitHub Actions exécute ces contrôles à chaque push et pull request avec Python 3.12, sans serveur ni données externes à fournir.
+Les tests réentraînent le modèle dans un espace temporaire. Ils vérifient notamment le classement des variables, l’additivité et la stabilité des explications après rechargement.
 
-## Confidentialité, biais et responsabilités
+## Périmètre du projet
 
-Ce prototype est pédagogique et dépourvu de validation clinique. La décision médicale relève d’un professionnel de santé. Cleveland est une petite cohorte historique. Le codage du sexe, la sélection des patients, les pratiques de collecte et les populations sous-représentées limitent la généralisation et peuvent introduire des biais. La calibration et l’équité par sous-groupe n’ont pas fait l’objet d’une validation clinique.
+La probabilité concerne la maladie détectée dans le jeu Cleveland. Le prototype est pédagogique et une validation externe serait nécessaire avant tout usage clinique. Les contributions SHAP décrivent le calcul du modèle et l’API ne journalise pas le contenu des requêtes dans MLflow.
 
-SHAP décrit des contributions du modèle. Les variables corrélées et les hypothèses de l’explainer peuvent modifier l’attribution. Une attribution n’établit aucune relation causale. Pour toute adaptation à un environnement réglementé, les exigences de confidentialité, de sécurisation des transferts, d’autorisation d’accès, de conservation et de journalisation doivent être définies avec les responsables du traitement. Les run IDs, empreintes et versions permettent de tracer les calculs sans identifiant patient.
-
-Code sous [Apache 2.0](LICENSE). Jeu public Cleveland sous [CC BY 4.0](data/raw/LICENSE-CC-BY-4.0.txt).
+Code sous [Apache 2.0](LICENSE). Jeu Cleveland sous [CC BY 4.0](data/raw/LICENSE-CC-BY-4.0.txt).
