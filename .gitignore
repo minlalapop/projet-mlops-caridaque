@@ -1,14 +1,41 @@
+# Environnements et caches Python
 .venv/
+venv/
 __pycache__/
-.pytest_cache/
 *.py[cod]
-runtime/
-mlruns/
-mlartifacts/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Configuration et fichiers locaux
+.env
+.env.*
+.DS_Store
+.idea/
+.vscode/
+
+# Sorties générées par le pipeline
+/runtime/
+/mlruns/
+/mlartifacts/
 *.db
 *.db-*
-.env
-data/processed/*
-artifacts/*/*
-reports/*/*
+/data/processed/*
+/artifacts/*/*
+/reports/*/*
 !.gitkeep
+
+# Rapport et archives de livraison
+/rapport/
+*.tex
+*.aux
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.synctex.gz
+*.toc
+*.log
+*.zip
